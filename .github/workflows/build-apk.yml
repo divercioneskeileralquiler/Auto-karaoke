@@ -1,0 +1,328 @@
+name: Compilar KaraokeAI APK
+​on:
+push:
+workflow_dispatch:
+inputs:
+server_url:
+description: 'Enlace de tu servidor Modal (opcional, tambien puedes ponerlo al abrir la APK)'
+required: false
+default: ''
+​jobs:
+build-apk:
+runs-on: ubuntu-latest
+​steps:
+- name: Configurar Java 17
+uses: actions/setup-java@v4
+with:
+distribution: 'temurin'
+java-version: '17'
+​- name: Configurar Gradle
+uses: gradle/actions/setup-gradle@v4
+with:
+gradle-version: '8.7'
+​- name: Aceptar licencias de Android SDK
+run: |
+yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+​- name: Generar proyecto Android nativo (Karaoke AI)
+env:
+INPUT_SERVER_URL: ${{ github.event.inputs.server_url }}
+run: |
+mkdir -p app/src/main/java/com/karaokeai/app
+mkdir -p app/src/main/res/mipmap-xxxhdpi
+mkdir -p app/src/main/res/values
+​# 1. settings.gradle
+cat << 'EOF' > settings.gradle
+pluginManagement {
+repositories {
+google()
+mavenCentral()
+gradlePluginPortal()
+}
+}
+dependencyResolutionManagement {
+repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+repositories {
+google()
+mavenCentral()
+}
+}
+rootProject.name = "KaraokeAI"
+include(":app")
+EOF
+​# 2. gradle.properties
+cat << 'EOF' > gradle.properties
+org.gradle.jvmargs=-Xmx2048m
+android.useAndroidX=false
+EOF
+​# 3. build.gradle (raiz)
+cat << 'EOF' > build.gradle
+plugins {
+id 'com.android.application' version '8.4.2' apply false
+}
+EOF
+​# 4. app/build.gradle
+cat << 'EOF' > app/build.gradle
+plugins {
+id 'com.android.application'
+}
+​android {
+namespace 'com.karaokeai.app'
+compileSdk 34
+​defaultConfig {
+applicationId "com.karaokeai.app"
+minSdk 24
+targetSdk 34
+versionCode 1
+versionName "1.0"
+buildConfigField "String", "DEFAULT_SERVER_URL", ""${System.getenv('INPUT_SERVER_URL') ?: ''}""
+}
+​buildFeatures {
+buildConfig true
+}
+​buildTypes {
+release {
+minifyEnabled false
+}
+}
+​compileOptions {
+sourceCompatibility JavaVersion.VERSION_17
+targetCompatibility JavaVersion.VERSION_17
+}
+}
+EOF
+​# 5. Generar icono PNG (192x192) para la app sin dependencias externas
+python3 - << 'PYEOF'
+import struct, zlib
+​w, h = 192, 192
+rows = []
+cx, cy = w // 2, h // 2
+for y in range(h):
+row = bytearray([0])
+for x in range(w):
+dx, dy = x - cx, y - cy
+d2 = dx * dx + dy * dy
+if d2 < 46 * 46:
+# Circulo interior morado
+r, g, b = 139, 92, 246
+elif d2 < 78 * 78:
+# Aro rosa neon
+r, g, b = 236, 72, 153
+else:
+# Fondo oscuro
+r, g, b = 11, 15, 25
+# Microfono blanco en el centro
+if abs(dx) <= 14 and -34 <= dy <= 6:
+r, g, b = 255, 255, 255
+elif abs(dx) <= 4 and 10 <= dy <= 34:
+r, g, b = 34, 211, 238
+elif abs(dx) <= 18 and 30 <= dy <= 38:
+r, g, b = 34, 211, 238
+row.extend([r, g, b, 255])
+rows.append(bytes(row))
+​def png_chunk(chunk_type, data):
+chunk = chunk_type + data
+return struct.pack("!I", len(data)) + chunk + struct.pack("!I", zlib.crc32(chunk) & 0xffffffff)
+​ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
+idat = zlib.compress(b"".join(rows), 9)
+png = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr) + png_chunk(b"IDAT", idat) + png_chunk(b"IEND", b"")
+with open("app/src/main/res/mipmap-xxxhdpi/ic_launcher.png", "wb") as f:
+f.write(png)
+PYEOF
+​# 6. strings.xml
+cat << 'EOF' > app/src/main/res/values/strings.xml
+<resources>
+<string name="app_name">Karaoke AI</string>
+</resources>
+EOF
+​# 7. AndroidManifest.xml (con filtro nativo para el menu Compartir de YouTube)
+cat << 'EOF' > app/src/main/AndroidManifest.xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+​<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+​<application
+android:allowBackup="true"
+android:icon="@mipmap/ic_launcher"
+android:label="@string/app_name"
+android:theme="@android:style/Theme.Material.NoActionBar"
+android:usesCleartextTraffic="true">
+​<activity
+android:name=".MainActivity"
+android:configChanges="orientation|screenSize|keyboardHidden"
+android:exported="true"
+android:launchMode="singleTop">
+​<!-- Icono principal en el cajon de apps -->
+<intent-filter>
+<action android:name="android.intent.action.MAIN" />
+<category android:name="android.intent.category.LAUNCHER" />
+</intent-filter>
+​<!-- Aparece en el menu COMPARTIR de YouTube -->
+<intent-filter>
+<action android:name="android.intent.action.SEND" />
+<category android:name="android.intent.category.DEFAULT" />
+<data android:mimeType="text/plain" />
+</intent-filter>
+</activity>
+​</application>
+</manifest>
+EOF
+​# 8. MainActivity.java (WebView nativo + Receptor de Compartir + Selector de archivos)
+cat << 'EOF' > app/src/main/java/com/karaokeai/app/MainActivity.java
+package com.karaokeai.app;
+​import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.View;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.EditText;
+import java.net.URLEncoder;
+​public class MainActivity extends Activity {
+​private static final String PREFS_NAME = "karaoke_prefs";
+private static final String KEY_SERVER_URL = "server_url";
+private static final int FILE_CHOOSER_REQ = 1001;
+​private WebView webView;
+private ValueCallback<Uri[]> filePathCallback;
+​@Override
+protected void onCreate(Bundle savedInstanceState) {
+super.onCreate(savedInstanceState);
+​webView = new WebView(this);
+webView.setBackgroundColor(Color.parseColor("#0b0f19"));
+setContentView(webView);
+​WebSettings settings = webView.getSettings();
+settings.setJavaScriptEnabled(true);
+settings.setDomStorageEnabled(true);
+settings.setMediaPlaybackRequiresUserGesture(false);
+settings.setAllowFileAccess(true);
+settings.setLoadWithOverviewMode(true);
+settings.setUseWideViewPort(true);
+​webView.setWebViewClient(new WebViewClient() {
+@Override
+public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+if (request.isForMainFrame()) {
+promptForServerUrl(null, "No se pudo conectar con el servidor. Verifica tu enlace de Modal:");
+}
+}
+});
+​webView.setWebChromeClient(new WebChromeClient() {
+@Override
+public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+if (filePathCallback != null) {
+filePathCallback.onReceiveValue(null);
+}
+filePathCallback = callback;
+try {
+startActivityForResult(params.createIntent(), FILE_CHOOSER_REQ);
+return true;
+} catch (Exception e) {
+filePathCallback = null;
+return false;
+}
+}
+});
+​handleIntent(getIntent());
+}
+​@Override
+protected void onNewIntent(Intent intent) {
+super.onNewIntent(intent);
+setIntent(intent);
+handleIntent(intent);
+}
+​private void handleIntent(Intent intent) {
+String sharedText = null;
+if (intent != null && Intent.ACTION_SEND.equals(intent.getAction()) && "text/plain".equals(intent.getType())) {
+sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+}
+​String serverUrl = getSavedServerUrl();
+if (serverUrl.isEmpty()) {
+promptForServerUrl(sharedText, "Pega el enlace de tu servidor Modal (ej. https://tu-usuario--karaoke-ai-pro-web-app.modal.run):");
+} else {
+loadKaraokeUrl(serverUrl, sharedText);
+}
+}
+​private String getSavedServerUrl() {
+SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+String saved = prefs.getString(KEY_SERVER_URL, "").trim();
+if (saved.isEmpty() && BuildConfig.DEFAULT_SERVER_URL != null) {
+saved = BuildConfig.DEFAULT_SERVER_URL.trim();
+}
+return saved;
+}
+​private void saveServerUrl(String url) {
+String clean = url.trim();
+while (clean.endsWith("/")) {
+clean = clean.substring(0, clean.length() - 1);
+}
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+.edit()
+.putString(KEY_SERVER_URL, clean)
+.apply();
+}
+​private void loadKaraokeUrl(String baseUrl, String sharedText) {
+String finalUrl = baseUrl;
+if (sharedText != null && !sharedText.trim().isEmpty()) {
+try {
+finalUrl = baseUrl + "/?yt=" + URLEncoder.encode(sharedText.trim(), "UTF-8");
+} catch (Exception ignored) {
+}
+}
+webView.loadUrl(finalUrl);
+}
+​private void promptForServerUrl(final String pendingSharedText, String message) {
+final EditText input = new EditText(this);
+input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+input.setHint("https://tu-usuario--karaoke-ai-pro-web-app.modal.run");
+input.setText(getSavedServerUrl());
+​new AlertDialog.Builder(this)
+.setTitle("Configurar Servidor Karaoke AI")
+.setMessage(message)
+.setView(input)
+.setCancelable(false)
+.setPositiveButton("Guardar y Abrir", (dialog, which) -> {
+String entered = input.getText().toString().trim();
+if (!entered.startsWith("http://") && !entered.startsWith("https://")) {
+entered = "https://" + entered;
+}
+saveServerUrl(entered);
+loadKaraokeUrl(getSavedServerUrl(), pendingSharedText);
+})
+.show();
+}
+​@Override
+protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+super.onActivityResult(requestCode, resultCode, data);
+if (requestCode == FILE_CHOOSER_REQ && filePathCallback != null) {
+Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+filePathCallback.onReceiveValue(results);
+filePathCallback = null;
+}
+}
+​@Override
+public void onBackPressed() {
+if (webView != null && webView.canGoBack()) {
+webView.goBack();
+} else {
+super.onBackPressed();
+}
+}
+}
+EOF
+​- name: Compilar APK de Android
+run: |
+gradle assembleDebug --no-daemon
+cp app/build/outputs/apk/debug/app-debug.apk KaraokeAI.apk
+​- name: Subir KaraokeAI.apk para descargar
+uses: actions/upload-artifact@v4
+with:
+name: KaraokeAI-APK
+path: KaraokeAI.apk
