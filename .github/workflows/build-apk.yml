@@ -4,7 +4,7 @@ push:
 workflow_dispatch:
 inputs:
 server_url:
-description: 'Enlace de tu servidor Modal (opcional, tambien puedes ponerlo al abrir la APK)'
+description: 'Enlace de tu servidor Modal (opcional)'
 required: false
 default: ''
 ​jobs:
@@ -23,15 +23,14 @@ gradle-version: '8.7'
 ​- name: Aceptar licencias de Android SDK
 run: |
 yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-​- name: Generar proyecto Android nativo (Karaoke AI)
+​- name: Generar proyecto Android nativo
 env:
 INPUT_SERVER_URL: ${{ github.event.inputs.server_url }}
 run: |
 mkdir -p app/src/main/java/com/karaokeai/app
 mkdir -p app/src/main/res/mipmap-xxxhdpi
 mkdir -p app/src/main/res/values
-​# 1. settings.gradle
-cat << 'EOF' > settings.gradle
+​cat << 'EOF' > settings.gradle
 pluginManagement {
 repositories {
 google()
@@ -49,19 +48,16 @@ mavenCentral()
 rootProject.name = "KaraokeAI"
 include(":app")
 EOF
-​# 2. gradle.properties
-cat << 'EOF' > gradle.properties
+​cat << 'EOF' > gradle.properties
 org.gradle.jvmargs=-Xmx2048m
 android.useAndroidX=false
 EOF
-​# 3. build.gradle (raiz)
-cat << 'EOF' > build.gradle
+​cat << 'EOF' > build.gradle
 plugins {
 id 'com.android.application' version '8.4.2' apply false
 }
 EOF
-​# 4. app/build.gradle
-cat << 'EOF' > app/build.gradle
+​cat << 'EOF' > app/build.gradle
 plugins {
 id 'com.android.application'
 }
@@ -90,8 +86,7 @@ targetCompatibility JavaVersion.VERSION_17
 }
 }
 EOF
-​# 5. Generar icono PNG (192x192) para la app sin dependencias externas
-python3 - << 'PYEOF'
+​python3 - << 'PYEOF'
 import struct, zlib
 ​w, h = 192, 192
 rows = []
@@ -102,15 +97,11 @@ for x in range(w):
 dx, dy = x - cx, y - cy
 d2 = dx * dx + dy * dy
 if d2 < 46 * 46:
-# Circulo interior morado
 r, g, b = 139, 92, 246
 elif d2 < 78 * 78:
-# Aro rosa neon
 r, g, b = 236, 72, 153
 else:
-# Fondo oscuro
 r, g, b = 11, 15, 25
-# Microfono blanco en el centro
 if abs(dx) <= 14 and -34 <= dy <= 6:
 r, g, b = 255, 255, 255
 elif abs(dx) <= 4 and 10 <= dy <= 34:
@@ -128,14 +119,12 @@ png = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr) + png_chunk(b"IDAT", idat)
 with open("app/src/main/res/mipmap-xxxhdpi/ic_launcher.png", "wb") as f:
 f.write(png)
 PYEOF
-​# 6. strings.xml
-cat << 'EOF' > app/src/main/res/values/strings.xml
+​cat << 'EOF' > app/src/main/res/values/strings.xml
 <resources>
 <string name="app_name">Karaoke AI</string>
 </resources>
 EOF
-​# 7. AndroidManifest.xml (con filtro nativo para el menu Compartir de YouTube)
-cat << 'EOF' > app/src/main/AndroidManifest.xml
+​cat << 'EOF' > app/src/main/AndroidManifest.xml
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 ​<uses-permission android:name="android.permission.INTERNET" />
@@ -151,13 +140,11 @@ android:name=".MainActivity"
 android:configChanges="orientation|screenSize|keyboardHidden"
 android:exported="true"
 android:launchMode="singleTop">
-​<!-- Icono principal en el cajon de apps -->
-<intent-filter>
+​<intent-filter>
 <action android:name="android.intent.action.MAIN" />
 <category android:name="android.intent.category.LAUNCHER" />
 </intent-filter>
-​<!-- Aparece en el menu COMPARTIR de YouTube -->
-<intent-filter>
+​<intent-filter>
 <action android:name="android.intent.action.SEND" />
 <category android:name="android.intent.category.DEFAULT" />
 <data android:mimeType="text/plain" />
@@ -166,8 +153,7 @@ android:launchMode="singleTop">
 ​</application>
 </manifest>
 EOF
-​# 8. MainActivity.java (WebView nativo + Receptor de Compartir + Selector de archivos)
-cat << 'EOF' > app/src/main/java/com/karaokeai/app/MainActivity.java
+​cat << 'EOF' > app/src/main/java/com/karaokeai/app/MainActivity.java
 package com.karaokeai.app;
 ​import android.app.Activity;
 import android.app.AlertDialog;
@@ -177,7 +163,6 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
-import android.view.View;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
